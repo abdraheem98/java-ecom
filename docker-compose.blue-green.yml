@@ -1,0 +1,77 @@
+# ═══════════════════════════════════════════════════════════════
+#  BLUE-GREEN DEPLOYMENT  —  docker-compose.blue-green.yml
+#
+#  Topology:
+#    nginx (port 80) ──► app-blue  (8081)
+#                   └──► app-green (8082)
+#
+#  At any time, nginx routes 100% of traffic to ONE environment.
+#  Steps:
+#    1. Both blue and green run simultaneously
+#    2. You deploy the new version to green
+#    3. Wait for green's health check to pass
+#    4. Flip nginx upstream from blue → green  (zero downtime)
+#    5. Decommission blue (or keep it as instant rollback)
+# ═══════════════════════════════════════════════════════════════
+version: "3.9"
+
+services:
+
+  # ── BLUE environment (current production — v1.0) ─────────────
+  app-blue:
+    build:
+      context: .
+      args:
+        APP_VERSION: "v1.0"
+        APP_COLOR: "blue"
+    environment:
+      APP_VERSION: "v1.0"
+      APP_COLOR: "blue"
+    ports:
+      - "8081:8080"          # accessible directly for debugging
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    networks:
+      - app-network
+
+  # ── GREEN environment (new version — v2.0) ───────────────────
+  app-green:
+    build:
+      context: .
+      args:
+        APP_VERSION: "v2.0"
+        APP_COLOR: "green"
+    environment:
+      APP_VERSION: "v2.0"
+      APP_COLOR: "green"
+    ports:
+      - "8082:8080"          # accessible directly for debugging
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    networks:
+      - app-network
+
+  # ── NGINX load balancer / reverse proxy ──────────────────────
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./blue-green/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      app-blue:
+        condition: service_healthy   # nginx only starts after blue is ready
+    networks:
+      - app-network
+
+networks:
+  app-network:
+    driver: bridge

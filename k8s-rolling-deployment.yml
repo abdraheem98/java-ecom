@@ -1,0 +1,92 @@
+# ═══════════════════════════════════════════════════════════════
+#  k8s-rolling-deployment.yml
+#
+#  Demonstrates Kubernetes native rolling update with:
+#  - readinessProbe  → gates traffic until app is warm
+#  - livenessProbe   → restarts crashed containers automatically
+#  - RollingUpdate   → maxSurge / maxUnavailable controls
+# ═══════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zero-downtime-app
+  labels:
+    app: zero-downtime-app
+spec:
+  replicas: 3
+
+  selector:
+    matchLabels:
+      app: zero-downtime-app
+
+  # ── Rolling Update Strategy ────────────────────────────────
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1          # Allow 1 extra pod above desired count during update
+      maxUnavailable: 0    # NEVER remove an old pod until new one is READY
+                           # This = zero downtime guarantee
+
+  template:
+    metadata:
+      labels:
+        app: zero-downtime-app
+    spec:
+      containers:
+        - name: app
+          image: zero-downtime-demo:v2.0   # change this version to trigger a rolling update
+          ports:
+            - containerPort: 8080
+
+          env:
+            - name: APP_VERSION
+              value: "v2.0"
+            - name: APP_COLOR
+              value: "blue"
+
+          # ── Readiness Probe ──────────────────────────────────
+          # K8s sends traffic to this pod ONLY when this returns HTTP 200.
+          # During a rolling update, old pods keep serving traffic until
+          # new pods pass this check.
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+            initialDelaySeconds: 5    # wait 5s before first check
+            periodSeconds: 5          # check every 5s
+            failureThreshold: 3       # mark unready after 3 failures
+            successThreshold: 1       # mark ready after 1 success
+
+          # ── Liveness Probe ───────────────────────────────────
+          # K8s RESTARTS the container if this fails.
+          # Catches deadlocks, memory leaks, infinite loops.
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            initialDelaySeconds: 15   # give app time to start before checking
+            periodSeconds: 10
+            failureThreshold: 3
+
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "250m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+
+---
+# ── Service (load balancer across all healthy pods) ──────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: zero-downtime-app-svc
+spec:
+  selector:
+    app: zero-downtime-app
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8080
+  type: LoadBalancer
